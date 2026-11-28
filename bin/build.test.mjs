@@ -109,3 +109,40 @@ test('single tildes stay literal; only double tildes strike through', async () =
   assert.doesNotMatch(html, /<del>27/);
   assert.match(html, /<del>gone<\/del>/);
 });
+
+test('recipe pages render the scale picker; only ingredients are scalable', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cook-scale-'));
+  for (const d of ['recipes', 'cooks']) await mkdir(join(dir, d));
+  await writeFile(join(dir, 'recipes', 'chili.md'),
+    '# Chili\n\n## Ingredients (6 portions)\n- 1 kg mince\n\n## Method\n1. Brown 1 kg mince.\n');
+  buildSite({ recipesDir: join(dir, 'recipes'), cooksDir: join(dir, 'cooks'), outDir: join(dir, 'site') });
+  const html = await readFile(join(dir, 'site', 'recipe-chili.html'), 'utf8');
+  assert.match(html, /<div class="sec scale-bar" data-tab="ingredients">/);
+  for (const [f, l] of [['0.5', '½'], ['1', '1'], ['1.5', '1½'], ['2', '2'], ['3', '3']]) {
+    assert.match(html, new RegExp(`<button type="button" data-f="${f}">${l}</button>`));
+  }
+  assert.match(html, /<section class="sec" data-tab="ingredients" data-scale="heading">/);
+  assert.match(html, /<section class="sec" data-tab="method">/);
+  assert.doesNotMatch(html, /<section[^>]*data-tab="method"[^>]*data-scale/);
+  assert.match(html, /var scaleText=function scaleText\(/); // scaling code shipped to the page
+});
+
+test('cook pages scale the shopping list and dish ingredient lists, not methods', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cook-scale-'));
+  for (const d of ['recipes', 'cooks']) await mkdir(join(dir, d));
+  await writeFile(join(dir, 'cooks', '2026-12-01.md'), [
+    '# Cook', '', '## Shopping list', '- Onions — 4', '',
+    '## Mise en place', '- Dice 4 onions', '',
+    '## Stew (~6 portions)', '- 2 onions', '', '1. Fry 2 onions.', '',
+    '## Method — Curry (~6 portions)', '1. Fry 2 onions.', '',
+  ].join('\n'));
+  buildSite({ recipesDir: join(dir, 'recipes'), cooksDir: join(dir, 'cooks'), outDir: join(dir, 'site') });
+  const html = await readFile(join(dir, 'site', 'cook-2026-12-01.html'), 'utf8');
+  assert.match(html, /<div class="sec scale-bar" data-tab="shop">/);
+  assert.match(html, /<div class="sec scale-bar" data-tab="cook">/);
+  assert.match(html, /<section class="sec" data-tab="shop" data-scale="list">/);
+  assert.match(html, /<section class="sec" data-tab="prep">/);
+  assert.match(html, /<section class="sec" data-tab="cook" data-role="dish" data-scale="list"><h2>Stew/);
+  assert.match(html, /<section class="sec" data-tab="cook" data-role="dish"><h2>Method — Curry/);
+  assert.match(html, /<div class="seg view">/); // view toggle keeps its own selector
+});

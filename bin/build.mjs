@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, mkdirSync, writeFileSync, existsSync, rmSync
 import { join, basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { marked } from 'marked';
+import { scaleText } from './scale.mjs';
 
 // Recipes write "~27 portions" for "about". GFM would strike through text between
 // two single tildes, so escape lone tildes; ~~double~~ still strikes through.
@@ -64,6 +65,19 @@ function tabBar(tabs) {
     .join('')}</nav>`;
 }
 
+// Scale picker (½ · 1 · 1½ · 2 · 3). Sections marked data-scale get their
+// bullet-list quantities rescaled client-side; "heading" also rescales the h2
+// ("Ingredients (6 portions)"). Method steps (ordered lists) are never touched.
+const SCALES = [['0.5', '½'], ['1', '1'], ['1.5', '1½'], ['2', '2'], ['3', '3']];
+function scalePicker(tab) {
+  const btns = SCALES.map(([f, l]) => `<button type="button" data-f="${f}">${l}</button>`).join('');
+  return `<div class="sec scale-bar" data-tab="${tab}"><span class="scale-label">Scale ×</span><div class="seg scale" role="group" aria-label="Scale quantities">${btns}</div></div>`;
+}
+
+function hasBulletList(md) {
+  return /^\s*[-*+]\s/m.test(md.replace(/^```[\s\S]*?^```/gm, ''));
+}
+
 function tabTail(tab) {
   return `<div class="sec sec-tail" data-tab="${tab}"><button class="clear" type="button" data-clear="${tab}">Clear ticks</button></div>`;
 }
@@ -86,13 +100,16 @@ export function sectionedBody(md, kind) {
     for (const s of rest) {
       const c = classifyCookSection(s.heading);
       if (c === 'shop' || c === 'prep') {
+        const scale = c === 'shop' ? ' data-scale="list"' : '';
+        if (c === 'shop' && !tabs.includes('shop')) early.push(scalePicker('shop'));
         seen(c);
-        early.push(`<section class="sec" data-tab="${c}">${marked.parse(s.md)}</section>`);
+        early.push(`<section class="sec" data-tab="${c}"${scale}>${marked.parse(s.md)}</section>`);
       } else {
         seen('cook');
         const role = c === 'dish' ? 'dish' : c;
         if (c === 'dish') dishes.push(s);
-        cookParts.push(`<section class="sec" data-tab="cook" data-role="${role}">${marked.parse(s.md)}</section>`);
+        const scale = c === 'dish' && hasBulletList(s.md) ? ' data-scale="list"' : '';
+        cookParts.push(`<section class="sec" data-tab="cook" data-role="${role}"${scale}>${marked.parse(s.md)}</section>`);
       }
     }
     tabs = ['shop', 'prep', 'cook'].filter((t) => tabs.includes(t));
@@ -101,15 +118,18 @@ export function sectionedBody(md, kind) {
       const chips = dishes
         .map((d) => `<button class="chip" type="button">${escapeHtml(dishLabel(d.heading))}</button>`)
         .join('');
-      out.push(`<div class="sec cook-controls" data-tab="cook"><div class="seg"><button type="button" data-v="recipe">By recipe</button><button type="button" data-v="inter">Interleaved</button></div><div class="chips">${chips}</div></div>`);
+      out.push(`<div class="sec cook-controls" data-tab="cook"><div class="seg view"><button type="button" data-v="recipe">By recipe</button><button type="button" data-v="inter">Interleaved</button></div><div class="chips">${chips}</div></div>`);
     }
+    if (dishes.some((d) => hasBulletList(d.md))) out.push(scalePicker('cook'));
     out.push(...cookParts);
   } else {
     for (const s of rest) {
       const c = classifyRecipeSection(s.heading);
       if (c === 'hide') continue;
+      const scale = c === 'ingredients' ? ' data-scale="heading"' : '';
+      if (c === 'ingredients' && !tabs.includes(c)) out.push(scalePicker(c));
       seen(c);
-      out.push(`<section class="sec" data-tab="${c}">${marked.parse(s.md)}</section>`);
+      out.push(`<section class="sec" data-tab="${c}"${scale}>${marked.parse(s.md)}</section>`);
     }
     tabs = ['ingredients', 'method'].filter((t) => tabs.includes(t));
   }
@@ -266,6 +286,17 @@ body[data-view="inter"] .chips{display:none}
   font-family:"Fraunces",serif;font-weight:600;font-size:.98rem;color:var(--ink);cursor:pointer;transition:transform .12s}
 .chip:active{transform:scale(.96)}
 .chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+
+/* ── scale picker ───────────────────────────────────────────────────── */
+.scale-bar{display:flex;align-items:center;flex-wrap:wrap;gap:.3rem .8rem;margin:.9rem 0 0}
+.scale-label{font-size:.75rem;font-weight:800;text-transform:uppercase;letter-spacing:.14em;color:var(--muted)}
+.seg.scale{margin:0}
+.seg.scale button{padding:.45rem .85rem;font-family:"Fraunces",serif;font-weight:700;font-size:1rem;
+  font-variant-numeric:tabular-nums;min-width:2.6rem}
+.seg.scale button + button{border-left:1px solid var(--line)}
+.seg.scale button.on{background:var(--accent);color:#fff}
+/* scaled amounts: accent ink on the heading so it's clear the list isn't ×1 */
+body[data-scaled] .sec[data-scale="heading"] > h2{color:var(--accent)}
 
 /* clear-ticks (double-tap to confirm) */
 .sec-tail{padding:1.4rem 0 .5rem}
@@ -450,8 +481,38 @@ const SCRIPT = `<script>
     setTab(names.indexOf(savedTab)>-1?savedTab:names[0]);
   }
 
+  // scale picker: rewrites quantities in the text nodes of bullet-list items
+  // (and the Ingredients heading) of data-scale sections. Each text node keeps
+  // its original, so ×1 restores it exactly; li elements are never replaced,
+  // so tick marks survive.
+  var scaleText=${scaleText.toString()};
+  var scaleBtns=[].slice.call(document.querySelectorAll('.seg.scale button'));
+  if(scaleBtns.length){
+    var scaleKey='cook-scale:'+path, scaleNodes=[];
+    [].slice.call(document.querySelectorAll('.sec[data-scale]')).forEach(function(sec){
+      var w=document.createTreeWalker(sec,NodeFilter.SHOW_TEXT,null), n;
+      while((n=w.nextNode())){
+        var host=n.parentElement.closest('li,h2');
+        if(!host||!sec.contains(host))continue;
+        var ok=host.tagName==='LI'?host.parentElement.tagName==='UL':sec.dataset.scale==='heading';
+        if(ok)scaleNodes.push({node:n,orig:n.nodeValue});
+      }
+    });
+    var setScale=function(f){
+      scaleNodes.forEach(function(s){s.node.nodeValue=f===1?s.orig:scaleText(s.orig,f);});
+      scaleBtns.forEach(function(b){var on=parseFloat(b.dataset.f)===f;b.classList.toggle('on',on);b.setAttribute('aria-pressed',on?'true':'false');});
+      if(f===1){delete body.dataset.scaled;}else{body.dataset.scaled=String(f);}
+      try{f===1?localStorage.removeItem(scaleKey):localStorage.setItem(scaleKey,String(f));}catch(e){}
+    };
+    scaleBtns.forEach(function(b){b.addEventListener('click',function(){setScale(parseFloat(b.dataset.f));});});
+    var savedScale=1;
+    try{savedScale=parseFloat(localStorage.getItem(scaleKey)||'1');}catch(e){}
+    var allowed=scaleBtns.map(function(b){return parseFloat(b.dataset.f);});
+    setScale(allowed.indexOf(savedScale)>-1?savedScale:1);
+  }
+
   // cook view toggle: by-recipe (default) vs interleaved
-  var segs=[].slice.call(document.querySelectorAll('.seg button'));
+  var segs=[].slice.call(document.querySelectorAll('.seg.view button'));
   if(segs.length){
     var viewKey='cook-view:'+path;
     var setView=function(v){
